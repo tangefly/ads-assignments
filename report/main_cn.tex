@@ -1,0 +1,148 @@
+% =============================================================================
+% 《高级分布式系统》课程大作业 —— 中文报告模板（仅含章节标题）
+%
+% 编译方式（必须用 XeLaTeX，因为需要 ctex/xeCJK 排版中文）：
+%   xelatex main_cn.tex
+%   bibtex  main_cn
+%   xelatex main_cn.tex
+%   xelatex main_cn.tex
+%
+% 说明：
+%   * 版面、字号、页边距由 ieeeconf.cls 强制，不要改动；
+%   * ctex 使用 scheme=plain，只提供中文排版能力，不覆盖 IEEE 的标题样式；
+%   * 如本机缺少 Noto CJK 字体，把下面三处 \setCJK*font 换成本机可用字体
+%     （如 SimSun / Source Han Serif SC / FandolSong）；
+%   * 编译时出现 "Font shape TU/ptm/m/n undefined" 属 IEEEtran + XeLaTeX 的
+%     无害警告（Times 度量不可用，已回退），不影响输出。
+% =============================================================================
+\documentclass[10pt]{ieeeconf}
+
+\usepackage[UTF8, fontset=none, scheme=plain]{ctex}
+
+% 西文字体：XeLaTeX 下 IEEEtran 的 Times 度量不可用，这里用 DejaVu Serif 兜底。
+% 若在 Windows/Overleaf 上编译，可改成 \setmainfont{Times New Roman} 以贴合 IEEE 版式。
+\setmainfont{DejaVu Serif}
+\setsansfont{DejaVu Sans}
+\setmonofont{DejaVu Sans Mono}
+% 中文字体
+\setCJKmainfont{Noto Serif CJK SC}[AutoFakeSlant=0.2]
+\setCJKsansfont{Noto Sans CJK SC}[AutoFakeSlant=0.2]
+\setCJKmonofont{Noto Sans Mono CJK SC}
+
+\usepackage{bm}
+\usepackage{siunitx}
+\robustify\bfseries
+\usepackage{booktabs}
+\usepackage[capitalize,nameinlink]{cleveref}
+
+% 中文图表与摘要名称
+\renewcommand{\abstractname}{摘要}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\crefname{equation}{式}{式}
+\crefname{figure}{图}{图}
+\crefname{table}{表}{表}
+\crefname{section}{第}{节}
+
+% ------------------------- 标题与作者（待填写） -------------------------
+\title{面向多智能体协作的分布式中间件设计与实现}
+
+\addauthor{成员一}{1}
+\addauthor{成员二}{1}
+\addauthor{成员三}{1}
+\addaffiliation{1}{××大学 计算机科学与技术学院，××市，中国}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+（此处写 150--200 字摘要：问题背景、本文聚焦的 1--2 个分布式系统问题、
+所提机制的核心思路、实验中的关键结论。）
+\end{abstract}
+
+% =============================================================================
+\section{引言}
+\label{sec:intro}
+% 研究背景、问题陈述、主要贡献（3 条以内）
+
+\section{相关工作}
+\label{sec:related}
+% 多智能体框架与 Actor 模型；分布式中间件/运行时；一致性模型；本文定位
+
+\section{需求分析与设计目标}
+\label{sec:requirements}
+% 典型协作场景与分布式挑战；功能/非功能需求；设计目标与关键取舍
+
+\section{系统架构设计}
+\label{sec:architecture}
+% 总体架构；控制面与数据面分离；模块划分与核心交互时序
+
+\section{关键机制设计}
+\label{sec:mechanism}
+
+\subsection{语义感知的通信与路由}
+\label{sec:routing}
+% 服务发现与版本化路由表；语义/能力路由与负载感知选择；
+% 心跳、失效检测与重路由
+
+\subsection{因果一致的分布式共享黑板}
+\label{sec:blackboard}
+% 版本化共享状态模型；向量时钟与因果投递缓冲；
+% CRDT 与并发冲突消解；租约锁与围栏令牌
+
+\subsection{一致性快照与故障恢复}
+\label{sec:checkpoint}
+% 快照协调（Chandy--Lamport 简化）；检查点 + WAL；恢复流程与正确性论证
+
+\section{系统实现}
+\label{sec:implementation}
+% 工程结构与技术选型；关键数据结构与接口；
+% 第三方组件与自研代码边界（对应作业 §四.2）
+
+\section{实验与评估}
+\label{sec:evaluation}
+
+\subsection{实验环境与 Mock Agent 设计}
+\label{sec:setup}
+
+\subsection{语义路由性能与规模扩展性}
+\label{sec:eval_routing}
+
+\subsection{故障注入实验：节点失效与任务重路由}
+\label{sec:eval_failover}
+
+\subsection{故障注入实验：消息乱序与因果一致性}
+\label{sec:eval_causal}
+
+\subsection{故障注入实验：快照恢复与 RTO/RPO}
+\label{sec:eval_recovery}
+
+\subsection{结果分析与讨论}
+\label{sec:eval_discussion}
+
+\section{讨论与局限性}
+\label{sec:limitations}
+
+\section{结论与未来工作}
+\label{sec:conclusion}
+
+% =============================================================================
+\begin{acknowledgments}
+（致谢，可留空或删除。）
+\end{acknowledgments}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+% =============================================================================
+\appendix
+
+\section{小组成员贡献明细表}
+\label{app:contribution}
+% 作业 §四.4 强制要求：精确到代码目录/核心类，并给出工作量占比
+
+\section{复现说明}
+\label{app:reproduce}
+% 环境依赖、一键运行命令、实验随机种子
+
+\end{document}
