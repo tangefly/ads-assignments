@@ -39,8 +39,9 @@ xelatex -output-directory=build main_cn.tex
 ## 字体说明
 
 * 中文：Noto Serif CJK SC（本机 `/usr/share/fonts/opentype/noto/`）
-* 西文：DejaVu Serif 兜底。在 Windows / Overleaf 上编译时，可改成
-  `\setmainfont{Times New Roman}` 以贴合 IEEE 版式。
-* 编译时会出现 `Font shape TU/ptm/m/n undefined` 警告：这是 IEEEtran 在
-  XeLaTeX 下请求 Times 度量所致的**无害警告**，不影响输出。
+* 西文：Latin Modern（LMRoman10 / LMSans10 / LMMono10，TeX Live 自带），
+  与 `Sparse-Attention-Paper/Survey` 的英文字体一致；数学保持 Computer Modern。
+  由于 fontconfig 没有索引 TeX Live 的字体，导言区按 OTF 文件名加载。
+* 若仍出现 `Font shape TU/ptm/m/n undefined` 警告，是 IEEEtran 在 XeLaTeX 下
+  请求 Times 度量的无害提示，不影响输出。
 * 正文尚未出现 `\cite` 时，`make` 会自动跳过 bibtex，避免空引用报错。

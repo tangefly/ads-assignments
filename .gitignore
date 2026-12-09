@@ -224,3 +224,8 @@ __marimo__/
 
 # LaTeX 报告构建产物
 report/build/
+
+# 任务板 SQLite 运行时文件
+*.db
+*.db-wal
+*.db-shm
