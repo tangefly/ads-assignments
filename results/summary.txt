@@ -1,0 +1,19 @@
+E1 baseline: runs=2 passed=2 makespan_med=14018ms throughput_med=114.2 units/s
+E2 crash recovery
+  checkpoint k=1  n=2 R=1 T_takeover=2636ms T_target=15748ms T_post=14492ms
+  checkpoint k=10 n=2 R=0 T_takeover=3122ms T_target=15588ms T_post=12913ms
+  checkpoint k=25 n=2 R=1 T_takeover=2196ms T_target=15032ms T_post=8255ms
+  checkpoint k=40 n=2 R=1 T_takeover=2890ms T_target=15978ms T_post=4426ms
+  checkpoint k=49 n=2 R=1 T_takeover=2654ms T_target=15980ms T_post=2832ms
+  restart    k=1  n=2 R=6 T_takeover=2560ms T_target=15684ms T_post=14412ms
+  restart    k=10 n=2 R=11 T_takeover=3015ms T_target=16856ms T_post=14324ms
+  restart    k=25 n=2 R=26 T_takeover=2362ms T_target=19841ms T_post=12463ms
+  restart    k=40 n=2 R=41 T_takeover=2670ms T_target=22325ms T_post=11052ms
+  restart    k=49 n=2 R=50 T_takeover=3044ms T_target=24656ms T_post=10422ms
+E3 lease sweep
+  ttl=1000 n=2 T_takeover=1051ms T_resume=1058ms R=0
+  ttl=2000 n=2 T_takeover=1710ms T_resume=1716ms R=0
+  ttl=3000 n=2 T_takeover=3010ms T_resume=3020ms R=0
+  ttl=5000 n=2 T_takeover=3968ms T_resume=3977ms R=0
+E4 pause: runs=2 passed=2 takeover_med=3104ms stale_rejects=[3] complete=[1] exit3=2
+E5 board restart: runs=2 passed=2 prefix_ok=2 R=[1, 1] takeover_med=3006ms downtime_med=49ms

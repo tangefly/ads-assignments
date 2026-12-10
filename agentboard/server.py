@@ -113,6 +113,9 @@ class RequestHandler(socketserver.BaseRequestHandler):
 class BoardServer(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
+    # A worker pool connects and reconnects concurrently.  The default
+    # listen backlog of 5 drops connections during a burst of joins.
+    request_queue_size = 128
 
     def __init__(
         self,

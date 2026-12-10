@@ -1,0 +1,18 @@
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=4.2cm,
+  xlabel={租约长度 TTL/ms}, ylabel={接管时延/ms},
+  xmin=800, xmax=5200, ymin=500,
+  legend pos=north west,
+  legend style={font=\scriptsize},
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+]
+\addplot[dashed,gray] coordinates {(1000,667) (2000,1333) (3000,2000) (5000,3333)};
+\addlegendentry{$2$TTL$/3$}
+\addplot[dashed,gray] coordinates {(1000,1000) (2000,2000) (3000,3000) (5000,5000)};
+\addlegendentry{TTL}
+\addplot[mark=*,thick] coordinates {(1000,1051) (2000,1710) (3000,3010) (5000,3968)};
+\addlegendentry{实测}
+\end{axis}
+\end{tikzpicture}

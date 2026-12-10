@@ -55,6 +55,9 @@
 \usepackage{float}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{balance}
 \usepackage[capitalize,nameinlink]{cleveref}
 
 \lstset{
@@ -76,7 +79,7 @@
 \renewcommand{\tablename}{表}
 
 % 表标题居中，标签与标题之间不加冒号。ieeeconf.cls 把表标题改成了左对齐并加了
-% 冒号，这里恢复居中并去掉冒号；图标题沿用类文件里的样式。
+% 冒号，这里恢复居中并去掉冒号。图标题也去掉标签与标题之间的冒号。
 \makeatletter
 \long\def\@makecaption#1#2{%
   \ifx\@captype\@IEEEtablestring%
@@ -86,9 +89,9 @@
   \@IEEEtablecaptionsepspace
   \else
   \@IEEEfigurecaptionsepspace
-  \setbox\@tempboxa\hbox{\normalfont\footnotesize \textbf{#1}:\nobreakspace #2}%
+  \setbox\@tempboxa\hbox{\normalfont\footnotesize \textbf{#1}\nobreakspace #2}%
   \ifdim \wd\@tempboxa >\hsize%
-  \setbox\@tempboxa\hbox{\normalfont\footnotesize \textbf{#1}:\nobreakspace}%
+  \setbox\@tempboxa\hbox{\normalfont\footnotesize \textbf{#1}\nobreakspace}%
   \parbox[t]{\hsize}{\normalfont\footnotesize\noindent\unhbox\@tempboxa#2}%
   \else%
   \hbox to\hsize{\normalfont\footnotesize\hfil\box\@tempboxa\hfil}%
@@ -114,7 +117,7 @@
 
 \begin{abstract}
 \setlength{\parindent}{2\ccwd}
-长周期多 Agent 任务中，执行节点可能失联或暂停，系统需要确定接手者的恢复位置，并判断旧执行者恢复后的提交是否仍然有效。租约到期可以触发任务接管，却不能单独阻止旧执行者继续提交。若检查点与进度分别更新，接手者还可能基于不一致的状态恢复。重复完成或重试也可能为同一任务留下多个最终结果。针对上述问题，本文实现了一个共享任务板中间件。在该中间件中，主 Agent 把用户任务拆成子任务并逐个登记，子 Agent 通过租约领取子任务并按单元提交检查点。任务板以单调递增的执行代次拒绝旧执行者的迟到写入，以检查点与进度的原子更新保证接手者只恢复到最后一个完整提交的检查点，并以任务完成状态确保每个完成的任务只产生一个最终结果。实验设置为（任务规模、任务单元数量、执行节点配置、租约时长、实验重复次数与对照方案），故障条件为（故障类型与故障注入时机）。实验评估三个方面，分别是（接管时延及其统计方式）、（检查点恢复与对照方案各自的重做单元数或执行时间）以及（旧代次续租、检查点与完成提交的处理结果和最终结果唯一性）。实验结果表明，在（适用故障场景）下，该中间件能够（核心量化结论，例如接管后的重做量或接管开销相对对照方案的变化），并能保证（正确性结论，例如旧代次写入被拒绝且每个完成的任务最终结果唯一）。
+长周期多 Agent 任务中，执行节点可能失联或暂停，系统需要确定接手者的恢复位置，并判断旧执行者恢复后的提交是否仍然有效。租约到期可以触发任务接管，却不能单独阻止旧执行者继续提交。若检查点与进度分别更新，接手者还可能基于不一致的状态恢复。针对上述问题，本文实现了一个共享任务板中间件。主 Agent 把用户任务拆成子任务并逐个登记，子 Agent 通过租约领取子任务并按单元提交检查点。任务板用单调递增的执行代次拒绝旧执行者的迟到写入，用检查点与进度的同事务更新保证接手者只恢复到最后一个完整提交的检查点，并用完成状态保证每个任务只有一个最终结果。实验在 32 个 Agent、32 个子任务、每个子任务 50 个单元上注入崩溃、暂停和任务板重启。检查点恢复的额外执行单元数不超过 1，从头重跑则随已确认前缀线性增长到 50。接管时延随租约长度从约 1.05 s 增至 3.97 s。旧代次的续租、检查点和完成请求全部被拒绝，每个任务只有一个最终结果。任务板重启后，已确认的检查点前缀仍可读。结果表明，该中间件能够回答接手位置和迟到提交两个问题，代价是任务板单点和检查点写入开销。
 \end{abstract}
 
 % =============================================================================
@@ -130,7 +133,7 @@
 
 本文的主要工作围绕任务的所有权、进度和最终结果展开。任务所有权由租约和代次共同判定。任务板让领取操作幂等，把续租与执行解耦，并在判定阶段拒绝旧执行者的迟到写入。任务进度由连续提交的检查点前缀表示。任务板在同一个数据库事务中提交检查点记录与进度，接手者从已确认序号的下一个单元继续。发生一次故障时，恢复过程最多重做当前未提交的单元。最终结果由完成状态的检查和单事务写入保证。任务板确保每个完成的任务只有一个最终结果。我们在单机原型上注入 Agent 崩溃和暂停。实验显示，接管时间主要由租约长度决定，检查点恢复只重做当前未提交的单元，从头重跑则要重做已经完成的整个前缀。实验还显示，任务板会拒绝旧代次执行者的续租、检查点和完成请求。
 
-本文余下部分的安排如下。第~\ref{sec:related} 节讨论租约、检查点和 Agent 运行时的相关工作。第~\ref{sec:requirements} 节给出工作负载、故障模型和设计目标。第~\ref{sec:architecture} 节说明系统结构。第~\ref{sec:mechanism} 节展开所有权、检查点和完成机制。第~\ref{sec:implementation} 节说明实现。第~\ref{sec:evaluation} 节报告故障注入实验。第~\ref{sec:limitations} 节讨论局限。第~\ref{sec:conclusion} 节总结。
+本文余下部分的安排如下。第~\ref{sec:related} 节讨论租约、检查点和 Agent 运行时的相关工作。第~\ref{sec:requirements} 节给出工作负载、故障模型和设计目标。第~\ref{sec:architecture} 节说明系统结构。第~\ref{sec:mechanism} 节展开所有权、检查点和完成机制。第~\ref{sec:implementation} 节说明实现。第~\ref{sec:evaluation} 节报告故障注入实验。第~\ref{sec:conclusion} 节总结并讨论局限。
 
 \section{相关工作}
 \label{sec:related}
@@ -140,7 +143,7 @@
 
 多 Agent 运行时关注的是执行、通信和调度。Ray 用 task/actor 抽象和 lineage 重算处理失败\cite{moritz2018ray}。Orleans 用 virtual actor 的单激活模型隐藏节点的加入和退出\cite{bykov2011orleans}。AutoGen 把多 Agent 对话组织成可编程的运行时，其 v0.4 进一步转向事件驱动的异步架构\cite{wu2023autogen,autogen2024v04}。这些系统解决了 Agent 如何运行、如何通信，但没有提供一个故障后仍可用的共享任务板。接手者从哪个位置继续，以及旧执行者的提交是否有效，仍要由上层应用自己维护。本文的中间件位于 Agent 运行时和业务逻辑之间，子 Agent 可以是这些运行时中的 Agent。任务板只负责任务的所有权、进度和最终结果的判定。
 
-本文的组合方式是用租约和代次解决任务的所有权，用逐单元检查点解决恢复位置，用完成状态解决最终结果的唯一性。与将任务状态存入共享存储、再由应用自己加锁相比，本文把判定规则集中到任务板，并由任务板串行化。与让主 Agent 维护心跳和重派相比，本文把失败判断下沉到租约。代价是任务板成为单点，且只覆盖任务状态，不覆盖外部工具资源和完整的 Agent 消息总线。这些边界在 \cref{sec:limitations} 节讨论。
+本文的组合方式是用租约和代次解决任务的所有权，用逐单元检查点解决恢复位置，用完成状态解决最终结果的唯一性。与将任务状态存入共享存储、再由应用自己加锁相比，本文把判定规则集中到任务板，并由任务板串行化。与让主 Agent 维护心跳和重派相比，本文把失败判断下沉到租约。代价是任务板成为单点，且只覆盖任务状态，不覆盖外部工具资源和完整的 Agent 消息总线。这些边界在 \cref{sec:conclusion} 节讨论。
 
 \section{需求分析与设计目标}
 \label{sec:requirements}
@@ -204,7 +207,7 @@ G6 & 接管时延、重做量和拒绝次数可从实验中直接测出（可评
 \end{tabular}
 \end{table*}
 
-以下三种情况不在本文的考虑范围之内。第一，中间件不保证单元调用外部工具时产生的副作用只发生一次。单元的计算可能发生多次，例如 Worker 在提交检查点之前退出，接手者会重做当前单元，而任务板只保证每个序号至多被接纳一个结果。因此，调用外部工具的单元需要应用自己提供幂等或去重键。第二，中间件不管理外部工具资源的租约。\texttt{(owner, epoch, lease\_until)} 的判定可以迁移到按资源组织的表，但本轮代码和实验只覆盖任务状态与断点恢复。第三，中间件不提供任务板的复制与高可用。任务板是单点，只保证已确认状态在单机重启后可读。这三条边界在第~\ref{sec:limitations} 节讨论。
+以下三种情况不在本文的考虑范围之内。第一，中间件不保证单元调用外部工具时产生的副作用只发生一次。单元的计算可能发生多次，例如 Worker 在提交检查点之前退出，接手者会重做当前单元，而任务板只保证每个序号至多被接纳一个结果。因此，调用外部工具的单元需要应用自己提供幂等或去重键。第二，中间件不管理外部工具资源的租约。\texttt{(owner, epoch, lease\_until)} 的判定可以迁移到按资源组织的表，但本轮代码和实验只覆盖任务状态与断点恢复。第三，中间件不提供任务板的复制与高可用。任务板是单点，只保证已确认状态在单机重启后可读。这三条边界在第~\ref{sec:conclusion} 节讨论。
 
 表中的机制在第~\ref{sec:architecture} 节和第~\ref{sec:mechanism} 节展开，验证在第~\ref{sec:evaluation} 节给出。
 
@@ -384,7 +387,7 @@ C_T=\{(1,p_1),\ldots,(\ell_T,p_{\ell_T})\},\qquad
 
 这一节说明客户端重试时，任务所有权、检查点和完成操作如何保持幂等。客户端在连接断开、超时或帧错误时重试，任务板返回的 \texttt{BoardError} 不重试，因为它是一次已经作出的判定。重试安全的基础是每个会改变状态的操作都有幂等语义。\texttt{create\_job} 用 \texttt{(task\_id,total)} 判定重复。\texttt{claim} 在负责人相同且租约有效时返回同一代次。\texttt{renew} 只延长同一个代次的租约。\texttt{checkpoint} 用 \texttt{(task\_id,seq)} 去重。\texttt{complete} 在任务已完成时返回已保存结果。请求编号只用于把响应和请求配对，以及在响应编号不匹配时发现连接失步。它不承担去重职责。去重由操作本身的语义完成，因此不依赖服务端内存中的请求缓存。服务端重启不会丢失去重信息，但请求本身仍可能因为租约过期而得到 \texttt{STALE}。
 
-这些幂等语义把“请求是否生效”的不确定性变成可重试的操作，但它们只保护任务板的状态，不保护外部副作用。Worker 可能在检查点之前退出，接手者重做当前单元，因此一个单元的计算可能发生多次。任务板的检查点和最终结果仍然只会有一份。若单元调用不可幂等的外部工具，应用必须自己处理重复调用。这个边界也是第~\ref{sec:limitations} 节讨论的内容。
+这些幂等语义把“请求是否生效”的不确定性变成可重试的操作，但它们只保护任务板的状态，不保护外部副作用。Worker 可能在检查点之前退出，接手者重做当前单元，因此一个单元的计算可能发生多次。任务板的检查点和最终结果仍然只会有一份。若单元调用不可幂等的外部工具，应用必须自己处理重复调用。这个边界也是第~\ref{sec:conclusion} 节讨论的内容。
 
 \section{系统实现}
 \label{sec:implementation}
@@ -473,16 +476,85 @@ Worker 为数据路径和续租路径分别建立一个客户端连接。续租�
 
 \section{实验与评估}
 \label{sec:evaluation}
-（用 Mock Agent 按固定顺序处理编号文档，使每次重算都能从日志中辨认，并记录无故障运行的最终结果作为对照。故障注入分两组：在指定文档处理完毕、下一次检查点写入之前终止节点，对照从头重试与从检查点恢复，记录恢复时间、重做文档数和任务完成时间；暂停原节点直至另一节点成功接管，再恢复原节点并使两个节点都提交结果，检查旧代次的写入是否被拒绝、任务是否恰好接纳一个结果。）
 
-\section{讨论与局限性}
-\label{sec:limitations}
-（结合测量结果讨论缩短检查点间隔所增加的写入开销，以及租约长度对接管延迟的影响；说明单个任务板失效时的可用性边界，并讨论步骤涉及外部副作用时对幂等性的要求。）
+\subsection{实验设置}
+\label{sec:evaluation-setup}
+
+实验在 AMD Ryzen 7 9700X 主机上完成，机器有 8 核 16 线程，运行 Linux 7.0.0-44-generic、Python 3.12.16 和 SQLite 3.54.1。代码版本为 Git 提交，具体哈希见附录~\ref{app:reproduce}。任务板与 Agent 通过本机 TCP 通信，所有实验串行执行。故障注入使用进程信号，\texttt{SIGKILL} 模拟崩溃，\texttt{SIGSTOP} 和 \texttt{SIGCONT} 模拟暂停与恢复，不注入网络分区或丢包。
+
+负载由 Mock Agent 生成，不调用真实模型。默认规模为 32 个 Agent、32 个子任务、每个子任务 50 个单元。每个 Agent 负责一个子任务，单元按序处理，处理时间为 80 到 200 毫秒，每完成一个单元提交一次检查点。故障实验选择一个子任务作为目标，由原执行者 A 负责，其余 31 个作为背景负载。接管者 B 由实验编排器启动，中间件只判定领取资格，不创建 Agent。E3 中 B 提前轮询，其余故障实验在 A 失联后启动 B。
+
+实验分为五组。E1 为无故障基线，32 个 Agent 各自完成一个 50 单元子任务，测量总完成时间、吞吐量和检查点次数。E2 在目标任务的多个检查点后杀死原执行者 A，比较 checkpoint 与 restart，覆盖从约 5 到 49 的已确认前缀。E3 在第 25 个检查点后改变租约长度，取 1000、2000、3000、5000 毫秒。E4 在第 25 个检查点后暂停原执行者 A，租约到期后由探针接管，再用旧代次提交 renew、checkpoint 和 complete。E5 在目标任务 \texttt{last\_done} 达到 25 时杀死任务板和原执行者 A，重启后由接管者 B 从第 26 个单元继续。
+
+每次运行记录接管时延 $T_{\mathrm{takeover}}$、恢复执行时延 $T_{\mathrm{resume}}$、总完成时间 $T_{\mathrm{total}}$、额外执行单元数 $R$、检查点次数 $N_{\mathrm{ckpt}}$ 和吞吐量。前两者从故障注入时刻起算，$T_{\mathrm{total}}$ 从创建任务起算，吞吐量按完成单元数除以 $T_{\mathrm{total}}$ 计算。$R$ 等于 \texttt{work\_started} 事件数减去不同单元序号数，checkpoint 模式下 $R\le 1$。
+
+正确性要求所有子任务最终为 \texttt{DONE}，条目摘要匹配，每个子任务恰好一个 \texttt{COMPLETE}，最终结果等于确定性摘要。暂停实验还要求旧代次写入全部返回 \texttt{STALE}，旧 Agent 恢复后退出码为 3。任务板重启实验要求重启前后前缀一致。每个配置重复 2 次，结果取中位数。
+
+\subsection{无故障基线}
+\label{sec:evaluation-baseline}
+
+E1 中 32 个子任务全部完成，中位总完成时间 14.0 s，吞吐量 114.2 单元/s，共提交 1600 次检查点。每个子任务 50 个单元，按单元睡眠时间估算的并行上界约为 228 单元/s，实测吞吐约为其一半，说明 32 个 Agent 同时提交时，任务板的单写者事务和 SQLite 同步提交已成为吞吐限制。这个基线用于解释后文的恢复代价，不用于评价任务板的最大容量。
+
+\subsection{崩溃接管与恢复策略}
+\label{sec:evaluation-crash}
+
+图~\ref{fig:redo} 给出 checkpoint 与 restart 的额外执行单元数随接管时已确认前缀 $k$ 的变化。checkpoint 的 $R$ 为 0 或 1，10 次运行中 9 次为 1。restart 的 $R$ 随 $k$ 线性增长，从 $k\approx5$ 的 6 个单元增至 $k\approx49$ 的 50 个单元。restart 的接手者从第 1 个单元重放，因此 $R\approx k+1$。checkpoint 的接手者从 $k+1$ 继续，只重做故障时尚未提交的当前单元。
+
+接管时延在 2.1 到 3.3 s 之间，与 TTL=3 s 相符。完成时间在高故障点差异明显，$k\approx25$ 时 checkpoint 中位 15.0 s，restart 19.8 s。$k\approx49$ 时 checkpoint 16.0 s，restart 24.7 s。低故障点差异较小，因为 restart 额外执行的单元少。20 次运行的最终结果全部通过逐份摘要校验，每个目标任务只有一个 \texttt{COMPLETE}。
+
+\begin{figure}[t]
+\centering
+\input{generated/e2_redo.tex}
+\caption{额外执行单元数中位数随接管时已确认前缀的变化}
+\label{fig:redo}
+\end{figure}
+
+\subsection{租约长度对接管时延}
+\label{sec:evaluation-ttl}
+
+表~\ref{tab:ttl} 给出租约长度与接管时延的关系。E3 让接管者 B 提前轮询，因此 $T_{\mathrm{takeover}}$ 不包含 B 的进程启动时间。TTL 从 1 s 增至 5 s 时，接管时延中位从 1051 ms 增至 3968 ms，基本随 TTL 增长。观测值还受剩余租约相位和 claim 轮询间隔影响，部分样本略高于 TTL。所有运行的 $R\le1$ 且通过正确性检查。预实验中 TTL=500 ms 在 32 个 Agent 下出现续租超时，因此正式扫描从 1 s 开始。租约长度不能只按接管时延选择，还要为任务板排队和提交留出余量。
+
+\begin{table}[t]
+\centering
+\caption{租约长度对接管时延的影响（中位数）}
+\label{tab:ttl}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+TTL/ms & $T_{\mathrm{takeover}}$/ms & $T_{\mathrm{resume}}$/ms & 通过 \\
+\midrule
+1000 & 1051 & 1058 & 2/2 \\
+2000 & 1710 & 1716 & 2/2 \\
+3000 & 3010 & 3020 & 2/2 \\
+5000 & 3968 & 3977 & 2/2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{暂停与旧代次提交}
+\label{sec:evaluation-stale}
+
+E4 的两次运行中，A 在第 25 个检查点后暂停，租约到期后探针以 epoch 2 接管，接管时延中位 3105 ms。旧代次的 renew、checkpoint 和 complete 全部返回 \texttt{STALE}，共留下 3 条 \texttt{REJECT\_STALE}。旧写入前后，任务的 state、epoch、\texttt{last\_done} 和 entries 均未改变。B 完成后，旧代次的 complete 返回 \texttt{ALREADY\_DONE}，最终结果仍属于 B。A 恢复后以退出码 3 结束，$R=1$。这说明失败检测器的误判不会破坏安全性，代价只是当前单元被重做一次。
+
+\subsection{任务板重启后的持久性}
+\label{sec:evaluation-restart}
+
+E5 的两次运行都在 \texttt{last\_done}=25 时杀死任务板和 A。任务板停机中位 49 ms，重启后 \texttt{last\_done} 仍为 25，前 25 条 entries 与重启前一致。B 从第 26 个单元继续，$R=1$，接管时延中位 3006 ms，32 个子任务全部完成。该实验只验证单机进程重启后的持久性，不覆盖任务板复制或高可用。
+
+\subsection{结果小结}
+\label{sec:evaluation-summary}
+
+五组实验与设计目标一一对应。E1 给出无故障吞吐基线。E2 表明 checkpoint 恢复的 $R\le1$，restart 的 $R$ 随已确认前缀线性增长。E3 表明接管时延由 TTL 决定。E4 表明旧代次写入被拒绝且最终结果唯一。E5 表明已确认前缀在任务板重启后可读。34 次运行全部通过最终结果和条目摘要校验，没有出现两个 \texttt{COMPLETE} 或旧代次覆盖新结果的情况。
 
 \section{结论与未来工作}
 \label{sec:conclusion}
-（用实验数据回答引言提出的接手位置和迟到提交问题，并指出哪些结论依赖任务可重试这一假设。）
 
+本文实现了一个共享任务板中间件，用租约决定什么时候可以换人，用代次决定换人后谁的提交算数，用逐单元检查点决定接手者从哪里继续。实验回答引言提出的两个问题。接手者从已确认前缀的下一个单元继续，checkpoint 恢复的额外执行单元数不超过 1，restart 则随已确认前缀线性增长。旧代次的续租、检查点和完成请求全部被拒绝，每个任务只有一个最终结果。任务板重启后，已确认前缀仍然可读。接管时延由 TTL 决定，检查点写入是主要吞吐成本。
+
+这些结论依赖三个前提。单元可以重试，应用在单元调用外部工具时提供幂等键。任务板是单点，但已确认状态在单机重启后仍可读。实验只覆盖进程崩溃、暂停和任务板重启，没有覆盖网络分区、任务板复制和多故障并发。后续工作可以加入任务板复制与选主、外部工具资源租约、网络故障注入，以及真实 LLM 单元的接入。
+
+\balance
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
 
@@ -491,10 +563,24 @@ Worker 为数据路径和续租路径分别建立一个客户端连接。续租�
 
 \section{小组成员贡献明细表}
 \label{app:contribution}
-（按实际代码目录或核心类列出每位成员负责的模块及工作量占比。）
+
+\begin{table}[h]
+\centering
+\caption{小组成员贡献明细}
+\label{tab:contribution}
+\footnotesize
+\begin{tabular}{@{}p{0.16\linewidth}p{0.60\linewidth}p{0.14\linewidth}@{}}
+\toprule
+姓名 & 负责模块 & 工作量 \\
+\midrule
+肖勋鹏 & 中间件设计、实现、实验与报告 & 100\% \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \section{复现说明}
 \label{app:reproduce}
-（列出环境依赖、一键运行命令与实验随机种子。）
+
+实验环境为 AMD Ryzen 7 9700X，8 核 16 线程，Linux 7.0.0-44-generic，Python 3.12.16，SQLite 3.54.1。中间件代码基线为 Git 提交 \texttt{154a686}，本轮实验脚本位于 \texttt{experiments/}。执行 \texttt{make\_suite} 可复现五组实验，执行 \texttt{make\_assets} 可生成图表，完整参数见 README 第 5.4 节。随机种子由 \texttt{--seed-base 1000} 固定，接管者 B 在 E2、E3、E4、E5 中分别使用偏移 100、200、300、400。原始结果保存在 \texttt{results/raw.jsonl}，汇总保存在 \texttt{results/summary.json}。
 
 \end{document}
