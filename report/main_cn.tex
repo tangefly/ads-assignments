@@ -52,6 +52,7 @@
 \usepackage{booktabs}
 \usepackage{url}
 \usepackage{listings}
+\usepackage{float}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta}
 \usepackage[capitalize,nameinlink]{cleveref}
@@ -107,7 +108,9 @@
 
 \begin{document}
 \setlength{\parindent}{2\ccwd}
+\pagestyle{plain}
 \maketitle
+\thispagestyle{plain}
 
 \begin{abstract}
 \setlength{\parindent}{2\ccwd}
@@ -201,30 +204,54 @@ G6 & 接管时延、重做量和拒绝次数可从实验中直接测出（可评
 \end{tabular}
 \end{table*}
 
-以下三种情况不在本文的考虑范围之内。第一，中间件不保证单元调用外部工具时产生的副作用只发生一次。单元的计算可能发生多次，例如 Worker 在提交检查点之前退出，接手者会重做当前单元，而任务板只保证每个序号至多被接纳一个结果。因此，调用外部工具的单元需要应用自己提供幂等或去重键。第二，中间件不管理外部工具资源的租约。\texttt{(owner, epoch, lease\_until)} 的判定可以迁移到按资源组织的表，但本轮代码和实验只覆盖任务状态与断点恢复。第三，中间件不提供任务板的复制与高可用。任务板是单点，只保证已确认状态在单机重启后可读。这三条边界在 \cref{sec:limitations} 讨论。
+以下三种情况不在本文的考虑范围之内。第一，中间件不保证单元调用外部工具时产生的副作用只发生一次。单元的计算可能发生多次，例如 Worker 在提交检查点之前退出，接手者会重做当前单元，而任务板只保证每个序号至多被接纳一个结果。因此，调用外部工具的单元需要应用自己提供幂等或去重键。第二，中间件不管理外部工具资源的租约。\texttt{(owner, epoch, lease\_until)} 的判定可以迁移到按资源组织的表，但本轮代码和实验只覆盖任务状态与断点恢复。第三，中间件不提供任务板的复制与高可用。任务板是单点，只保证已确认状态在单机重启后可读。这三条边界在第~\ref{sec:limitations} 节讨论。
 
 表中的机制在第~\ref{sec:architecture} 节和第~\ref{sec:mechanism} 节展开，验证在第~\ref{sec:evaluation} 节给出。
 
 \section{系统架构设计}
 \label{sec:architecture}
 
-\subsection{角色与部署}
-系统由三类角色组成。主 Agent 负责把用户任务拆成若干子任务，为每个子任务生成执行计划并调用 \texttt{create\_job} 登记，子任务完成后调用 \texttt{read} 汇总结果；它在执行期间不参与任务分配，也不维护子 Agent 的存活状态。任务板是任务状态的唯一判定者，保存任务、检查点和审计事件，并把它们持久化到本地数据库。子 Agent 是 Worker，主动向任务板领取任务，执行单元并提交检查点；它们之间不直接通信，协作通过共享任务板完成。
+\subsection{系统总览与部署}
+\label{sec:architecture-roles}
 
-部署上只需要一个任务板进程和若干 Agent 进程，彼此通过 TCP 连接。任务板使用一个本地 SQLite 文件，任务和检查点都写在这个文件里；实验脚本在同一台机器上启动这些进程，换到多机部署时只需要修改 Agent 连接的任务板地址，协议不变。任务板不复制状态，也不参与共识，因此它是系统的单点；这个边界的原因和代价放在 \cref{sec:architecture-consistency} 讨论。
+系统由主 Agent、任务板和 Worker 三类角色组成。主 Agent 把用户任务拆成若干子任务，为每个子任务生成执行计划，并调用 \texttt{create\_job} 登记子任务。登记的内容只有任务标识与单元总数，计划本身留在应用侧。子任务完成后，主 Agent 调用 \texttt{read} 取回最终结果。它在执行期间不参与任务分配，也不维护 Worker 的存活状态，原因见第~\ref{sec:architecture-pull} 节。
 
-\subsection{任务分配：拉取而非派发}
-\label{sec:architecture-pull}
-任务板不向子 Agent 推送任务，Worker 自己调用 \texttt{claim} 领取。这个结构下，子 Agent 是对称的：任何一个空闲 Worker 都可以领取任何未完成或租约已过期的任务，任务板是它们汇合的地方。主 Agent 只负责划分子任务和制定计划，不参与“把哪个子任务交给谁”的决策。
+任务板是任务状态的唯一判定者。它保存任务行、检查点和事件记录，并持久化到本地 SQLite 数据库。事件记录供实验统计使用，不参与判定。任务只有 \texttt{RUNNING} 和 \texttt{DONE} 两个状态，所有权、进度和最终结果记在任务行上，检查点单独成表。
 
-如果主 Agent 逐个指定子 Agent 并监控其存活，它就必须自己处理“网络慢还是进程已经死了”的判断，还要在失败后决定把任务重派给谁；这些逻辑与任务板的所有权判定重复，任务板会退化为结果存储。拉取式结构把这些问题交给租约：Worker 通过续租维持所有权，停止续租后任务板允许其他人领取。主 Agent 因此在执行期不再是协调的单点，它在创建任务后退出也不会让任务停下来；新的主 Agent 可以从任务板读回状态和结果。
+Worker 是执行子任务的进程，也就是前文的子 Agent。它主动调用 \texttt{claim} 领取任务，执行单元并提交检查点。Worker 之间不直接通信，协作通过任务板完成。
 
-\subsection{交互时序}
-\cref{fig:sequence} 给出两个子 Agent 与任务板的交互时序。前三个阶段是正常执行：t0 时主 Agent 调用 \texttt{create\_job}；t1 时 Agent A 领取任务，任务板在租约写入之后返回代次和截止时间；t2 时 A 逐个单元提交检查点，任务板在检查点和进度同事务提交之后才返回 OK。图中的 OK 表示结果已经可读，而不只是请求被接收；这一点在后面判断恢复位置时很重要。
+\cref{fig:architecture} 给出组件与部署关系。主 Agent 和 Worker 都通过 TCP 连接任务板。任务板读写一个本地 SQLite 文件，任务、检查点和事件都在这个文件里。
 
-t3 时 A 停止续租。任务板不主动探测 A，租约到期后才允许其他 Agent 领取；t4 时 Agent B 领取任务，代次变为 2，领取结果带有 A 已经确认的 \texttt{last\_done} 和 \texttt{entries}，B 从下一个单元继续。t6 是旧执行者恢复后的协议路径：旧代次的检查点请求到达任务板，任务板返回 \texttt{STALE}，并且不改变任务状态。
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\scriptsize,>=Stealth,
+  box/.style={draw,rounded corners,fill=black!5,minimum width=3.2cm,minimum height=0.9cm,align=center}]
+\node[box] (master) at (1.2,2.2) {主 Agent};
+\node[box,minimum width=4.2cm,minimum height=1.4cm] (workers) at (10.8,2.2) {Worker 池\\ Agent A, Agent B, \ldots};
+\node[box,minimum width=4.6cm,minimum height=1.2cm] (board) at (6,0) {任务板\\ 唯一判定者，单点};
+\node[box,minimum width=4.6cm,minimum height=1.0cm] (db) at (6,-2.4) {SQLite\\ tasks, checkpoints, events};
+\draw[->] (master) -- node[above]{\texttt{create\_job}, \texttt{read}} (board);
+\draw[->] (workers) -- node[above]{\texttt{claim}, \texttt{checkpoint}, \texttt{complete}} (board);
+\draw[<->] (board) -- node[right]{事务提交} (db);
+\end{tikzpicture}
+\caption{组件与部署关系。主 Agent 和 Worker 通过 TCP 访问任务板，任务板把任务、检查点和事件写入本地 SQLite。任务板是唯一判定者，也是系统的单点。}
+\label{fig:architecture}
+\end{figure*}
 
-t7 时 B 完成全部单元并提交最终结果，任务板把任务置为 \texttt{DONE}；t8 时主 Agent 读取快照。整个过程中，任务板只在事务提交后确认写入，接手者只从已确认的前缀继续。
+部署上只需要一个任务板进程、一个主 Agent 进程和若干 Worker 进程，彼此通过 TCP 连接。实验脚本在同一台机器上启动这些进程，换到多机部署时只需要修改主 Agent 和 Worker 连接的任务板地址，协议不变。任务板不复制状态，也不参与共识，因此它是系统的单点。这个边界的原因和代价在第~\ref{sec:architecture-consistency} 节讨论。
+
+\subsection{任务执行与接管时序}
+\label{sec:architecture-sequence}
+
+下面用一条时序把这三类角色串起来。\cref{fig:sequence} 把一次任务的生命周期分成四段。t0 到 t2 是正常推进，t3 到 t5 是失联与接管，t6 是旧执行者恢复后的迟到写入，t7 到 t8 是完成与读取。四段共同说明一条规则，任务板只在事务提交后确认写入，因此接手者读到的总是已确认的完整前缀。
+
+t0 时主 Agent 调用 \texttt{create\_job} 登记子任务。t1 时 Agent A 调用 \texttt{claim}，任务板写入租约，返回代次 1（协议字段为 \texttt{epoch}）、截止时间和空前缀。t2 时 A 逐个单元提交检查点，任务板在检查点与 \texttt{last\_done}（已确认前缀的长度）同事务提交之后才返回 OK。这里的 OK 表示结果已经可读，而不只是请求被接收。
+
+t3 时 A 被暂停，图中标注 suspend。任务板不主动探测 A，它观察到的只是续租停止。租约到期后，任务板允许其他 Worker 领取。t4 时 Agent B 调用 \texttt{claim}，任务板把代次从 1 加到 2，把新的代次连同 \texttt{last\_done}$=k$ 和 \texttt{entries} 返回给 B。\texttt{entries} 是前缀中 $k$ 个单元的结果。B 从第 $k+1$ 个单元继续，t5 逐个提交后续检查点。
+
+暂停的 A 恢复后并不知道所有权已经转移。t6 时它用代次 1 提交检查点，任务板按代次判定，返回 \texttt{STALE}（旧代次被拒绝）并且不改变任务状态。若 A 是被终止的崩溃而不是暂停，它不会恢复，也就没有 t6。第~\ref{sec:requirements-fault} 节区分这两种故障，正是为了说明这一点。
+
+t7 时 B 处理完全部单元并调用 \texttt{complete}，任务板把任务置为 \texttt{DONE} 并保存最终结果。t8 时主 Agent 调用 \texttt{read} 取回快照和最终结果。整个过程中，任务板只在事务提交后确认写入，接手者只从已确认的前缀继续。
 
 \begin{figure*}[t]
 \centering
@@ -240,9 +267,9 @@ t7 时 B 完成全部单元并提交最终结果，任务板把任务置为 \tex
 \draw[->,dashed] (5.0,-1.9) -- node[above]{epoch=1, lease, last\_done=0} (10.0,-1.9);
 \draw[->] (10.0,-2.6) -- node[above]{checkpoint(1..k)} (5.0,-2.6);
 \draw[->,dashed] (5.0,-2.9) -- node[above]{OK} (10.0,-2.9);
-\draw[red,thick] (9.8,-3.5) -- (10.2,-3.9);
-\draw[red,thick] (10.2,-3.5) -- (9.8,-3.9);
-\node[anchor=west,red] at (10.3,-3.7) {kill};
+\draw[red,thick] (9.7,-3.5) -- (9.7,-3.9);
+\draw[red,thick] (10.1,-3.5) -- (10.1,-3.9);
+\node[anchor=west,red] at (10.3,-3.7) {suspend};
 \node[draw,orange,fill=white,anchor=west] at (5.2,-3.7) {lease expires};
 \draw[->] (15.0,-4.5) -- node[above]{claim} (5.0,-4.5);
 \draw[->,dashed] (5.0,-4.9) -- node[above]{epoch=2, last\_done=k, entries} (15.0,-4.9);
@@ -255,36 +282,53 @@ t7 时 B 完成全部单元并提交最终结果，任务板把任务置为 \tex
 \draw[->] (0,-8.6) -- node[above]{read} (5.0,-8.6);
 \draw[->,dashed] (5.0,-8.9) -- node[above]{snapshot + final result} (0,-8.9);
 \end{tikzpicture}
-\caption{两个子 Agent 与任务板的交互时序。t3 时 Agent A 失联，租约到期后 Agent B 在 t4 接手；A 在 t6 用旧代次提交，被任务板拒绝。}
+\caption{两个 Worker 与任务板的交互时序。t3 时 Agent A 被暂停，租约到期后 Agent B 在 t4 接手。A 在 t6 恢复并用旧代次提交，被任务板拒绝。}
 \label{fig:sequence}
 \end{figure*}
 
-\subsection{一致性与可用性边界}
-\label{sec:architecture-consistency}
-任务板把所有状态转换串行化，每次操作只在一个提交点生效。这个顺序就是系统的线性化点：一个 \texttt{claim} 返回之后，其他 \texttt{claim} 看到的要么是这次领取之后的状态，要么是更晚的状态；一个 \texttt{checkpoint} 返回 OK 之后，它的结果和 \texttt{last\_done} 对后续 \texttt{read} 和 \texttt{claim} 都可见。\texttt{read} 在同一个事务里读取任务行和检查点，因此返回的是提交点的快照，不会出现任务说进度为 $k$、\texttt{entries} 只有 $k-1$ 条的情况。这里说的是任务板内部的串行化；具体的锁和事务实现放在 \cref{sec:implementation}。
+\subsection{拉取式任务分配}
+\label{sec:architecture-pull}
 
-任务板是单点。它不复制状态，也不参与共识；任务板进程崩溃时，已提交的检查点仍在本地数据库中，但任务板恢复之前没有新的领取和提交。这个选择把复制和选主留给后续工作，本文的实验只注入子 Agent 的崩溃和暂停。另一个边界是 Agent 的协作性：代次不是密钥，知道当前代次的进程可以提交；本文假设 Agent 不会伪造当前代次，若要防御恶意写入，需要在领取时返回随机令牌。
+上一节的时序已经展示了拉取的过程。任务板不向 Worker 推送任务，Worker 调用 \texttt{claim} 并指定任务标识，由任务板按租约判定谁获得所有权。这样 Worker 之间没有角色差别，谁先 \texttt{claim} 成功，谁就获得该任务。主 Agent 不决定由哪个 Worker 执行，它只负责划分子任务和制定计划。候选任务标识由应用侧提供，任务板不维护待领取任务列表。在本文的实验中，实验脚手架在启动 Worker 时传入任务标识。这个边界把分配策略留给上层，也让任务板只做所有权判定。
+
+如果把分配交给主 Agent，它就要判断网络变慢还是进程已经退出，并在失败后选择重派对象。这些逻辑与任务板的所有权判定重复，任务板会退化为结果存储。拉取式结构把失效判断集中到租约。Worker 通过续租维持所有权，停止续租后任务板允许其他人领取。主 Agent 因此在执行期不再是协调的单点，它在创建任务后退出也不会让任务停下来，新的主 Agent 可以从任务板读回状态和结果。
+
+\subsection{一致性、可用性与信任边界}
+\label{sec:architecture-consistency}
+
+前面说明了角色、流程和分配原则，最后给出任务板的三条边界。在一致性方面，任务板的操作线性一致。在可用性方面，任务板是单点，它崩溃期间没有新的领取和提交。在信任方面，代次用于拒绝迟到写入，不用于防御伪造。
+
+任务板是单进程，所有写操作都在同一把进程内的锁保护下完成，每个操作在一个 SQLite 事务中提交。对 Worker 来说，这些操作像在一台机器上按某个全序依次执行。每个操作在事务提交的瞬间生效，这个瞬间就是它的线性化点。一个 \texttt{claim} 返回之后，其他 \texttt{claim} 看到的要么是这次领取之后的状态，要么是更晚的状态。一个 \texttt{checkpoint} 返回 OK 之后，它的结果和 \texttt{last\_done} 对后续 \texttt{read} 和 \texttt{claim} 都可见。\texttt{read} 在同一个事务里读取任务行和检查点，因此返回的是提交点的快照，不会出现任务说进度为 $k$ 而 \texttt{entries} 只有 $k-1$ 条的情况。具体的锁和事务实现放在第~\ref{sec:implementation} 节。
+
+任务板不复制状态，也不参与共识。它崩溃时，已提交的检查点仍在本地数据库中，但任务板恢复之前没有新的领取和提交。复制和选主留给后续工作，本文的实验只注入 Worker 的崩溃和暂停。
+
+信任边界需要单独说明。代次不是密钥，知道当前代次的进程可以提交。本文假设 Agent 不会伪造当前代次。若要防御恶意写入，需要在领取时返回随机令牌。
 
 \section{关键机制设计}
 \label{sec:mechanism}
 
-\subsection{任务所有权：租约与代次}
+\subsection{租约与代次}
 \label{sec:mechanism-lease}
-任务板为每个任务保存状态 $s_T$、代次 $e_T$、负责人 $o_T$ 和租约截止时间 $L_T$。在任务板时间 $t$，租约有效的条件为
+
+任务板用租约和代次判定任务所有权。它为每个任务保存状态 $s_T$、代次 $e_T$、负责人 $o_T$ 和租约截止时间 $L_T$。在任务板时间 $t$，租约有效的条件为
 \begin{equation}
 \label{eq:lease-valid}
 \mathrm{valid}(T,t) \iff s_T=\mathrm{RUNNING}\;\land\;L_T\neq\bot\;\land\;L_T>t .
 \end{equation}
-\texttt{claim} 按固定顺序判定。任务已完成时返回 \texttt{ALREADY\_DONE}；任务未完成且租约有效时，若申请者就是当前负责人，返回原来的代次和剩余租约，若负责人不同则返回 \texttt{LEASE\_HELD}；只有租约不存在或已经过期，才分配新代次，写入负责人和租约，并使 $L_T=t+\tau$，其中 $\tau$ 是领取时请求的 TTL。先判断负责人是否相同，是为了让同一 Agent 在响应丢失后的重试拿到原来的租约；如果每次重试都递增代次，第一次领取得到的授权就会被自己作废。
+也就是说，任务处于运行状态、存在租约，并且截止时间还没有到。
 
-\texttt{renew} 只在状态为 \texttt{RUNNING}、代次匹配且租约未过期时延长截止时间。截止时间一过，即使代次仍然匹配，续租也返回 \texttt{STALE}。这里把截止时间当作硬边界：一旦过期，其他 Agent 就有权领取，任务板不能再接受旧负责人的续租，否则“过期后可以接管”的承诺就会变成“取决于续租和领取谁先到达”。把过期视为不可逆的失去授权，接管时机才由租约本身决定。任务板不设置后台清扫线程；过期由下一次 \texttt{claim} 或写操作在读取任务行时判定，任务记录保留旧负责人，直到新的领取覆盖它。
+\texttt{claim} 按固定顺序判定。任务已完成时返回 \texttt{ALREADY\_DONE}。任务未完成且租约有效时，如果申请者就是当前负责人，任务板返回原来的代次和剩余租约。如果负责人不同，返回 \texttt{LEASE\_HELD}。只有租约不存在或已经过期，任务板才把代次加一，写入负责人和租约，并使 $L_T=t+\tau$，其中 $\tau$ 是领取时请求的 TTL（租约时长）。先判断负责人是否相同，是为了让同一 Agent 在响应丢失后的重试拿到原来的租约。如果每次重试都递增代次，第一次领取得到的授权就会被自己作废。
 
-租约回答“什么时候可以换人”，代次回答“换人之后谁的提交算数”。领取之后的写请求，包括续租、检查点和完成，都带代次；任务板按
+\texttt{renew} 只在状态为 \texttt{RUNNING}、代次匹配且租约未过期时延长截止时间。截止时间一过，即使代次仍然匹配，续租也返回 \texttt{STALE}。这里把截止时间当作硬边界。一旦过期，其他 Agent 就有权领取，任务板不能再接受旧负责人的续租。否则“过期后可以接管”的承诺就会变成“取决于续租和领取谁先到达”。把过期视为不可逆的失去授权，接管时机才由租约本身决定。任务板不设置后台清扫线程。过期由下一次 \texttt{claim} 或写操作在读取任务行时判定，任务记录保留旧负责人，直到新的领取覆盖它。
+
+续租必须独立于执行。如果 Worker 在每次长调用期间才去续租，或者让续租排在检查点请求后面，一次超过 TTL 的调用就可能让租约在计算期间过期。此时即使单元最终算完，任务板也不会接受它的检查点。把续租放在独立路径上，可以保证租约的维护不受当前单元处理时间的影响。续租一旦收到 \texttt{STALE}，Worker 就应停止提交，而不是继续计算后再发现写入被拒绝。具体的线程和连接安排在第~\ref{sec:implementation} 节说明。
+
+租约回答“什么时候可以换人”，代次回答“换人之后谁的提交算数”。领取之后的写请求，包括续租、检查点和完成，都带代次。写请求 $w$ 携带发起者的代次 $e_w$。任务板按
 \begin{equation}
 \label{eq:write-guard}
 \mathrm{accept}(w,t) \iff e_w=e_T\;\land\;\mathrm{valid}(T,t)
 \end{equation}
-判定是否接受。旧执行者在失联前可能已经发出写请求，网络恢复后请求才到达；此时租约可能已经过期，代次也可能已经增加。仅凭租约只能知道“现在是否还有一个有效的租约”，不能区分这个请求来自当前负责人还是旧负责人；代次把这两种情况分开，旧代次的请求在判定阶段被拒绝，不会进入写入。
+判定是否接受。旧执行者在失联前可能已经发出写请求，网络恢复后请求才到达。此时租约可能已经过期，代次也可能已经增加。仅凭租约只能知道“现在是否还有一个有效的租约”，不能区分这个请求来自当前负责人还是旧负责人。代次把这两种情况分开，旧代次的请求在判定阶段被拒绝，不会进入写入。
 
 表~\ref{tab:operations} 汇总了任务板各操作的判定条件。后面两小节展开检查点和完成的具体规则，但都沿用这里的代次与租约检查。
 
@@ -298,9 +342,9 @@ t7 时 B 完成全部单元并提交最终结果，任务板把任务置为 \tex
 \toprule
 操作 & 成功条件 & 结果 \\
 \midrule
-\texttt{claim} & 任务未完成；租约无效，或申请者就是当前负责人 & 新代次、负责人、租约；同一负责人返回原租约 \\
+\texttt{claim} & 任务未完成。租约无效，或申请者就是当前负责人 & 新代次、负责人和租约。同一负责人返回原租约 \\
 \texttt{renew} & 运行中、代次匹配、租约未过期 & 截止时间延长一个 TTL \\
-\texttt{checkpoint} & 运行中、代次匹配、租约未过期；序号为下一个或已提交 & 插入检查点并推进 \texttt{last\_done}；重复序号按校验和判定 \\
+\texttt{checkpoint} & 运行中、代次匹配、租约未过期。序号为下一个或已提交 & 插入检查点并推进 \texttt{last\_done}。重复序号按校验和判定 \\
 \texttt{complete} & 运行中、代次匹配、租约未过期、\texttt{last\_done}$\,=$\texttt{total} & 写入最终结果，状态转为 \texttt{DONE}，释放租约 \\
 \texttt{read} & 任务存在 & 返回任务快照和已提交 \texttt{entries} \\
 \bottomrule
@@ -309,45 +353,48 @@ t7 时 B 完成全部单元并提交最终结果，任务板把任务置为 \tex
 
 \subsection{检查点与断点恢复}
 \label{sec:mechanism-checkpoint}
-每个任务有一个从 1 开始的已确认前缀。设第 $i$ 个单元的检查点 payload 为 $p_i$，前缀长度为 $\ell_T$，则检查点集合满足
+
+所有权确定之后，任务板要记录任务的进度。每个任务有一个从 1 开始的已确认前缀，前缀长度为 $\ell_T$。设第 $i$ 个单元的检查点 payload 为 $p_i$，它是这个单元完成后应用提交的结果。检查点集合满足
 \begin{equation}
 \label{eq:prefix}
 C_T=\{(1,p_1),\ldots,(\ell_T,p_{\ell_T})\},\qquad
 \ell_T=\mathrm{last\_done}_T .
 \end{equation}
-检查点行和进度在同一个事务中提交，因此 $\ell_T$ 不会指向一个不存在的结果。接手者读到 \texttt{last\_done} 时，前 $\ell_T$ 个单元的结果都已经在检查点表中；这是“进度与结果作为整体落盘”的具体含义。
+检查点行和进度在同一个事务中提交，因此 $\ell_T$ 不会指向一个不存在的结果。接手者读到 \texttt{last\_done} 时，前 $\ell_T$ 个单元的结果都已经在检查点表中。这是“进度与结果作为整体落盘”的具体含义。
 
-\texttt{checkpoint} 只接受两种序号。若 \texttt{seq}$\,=\ell_T+1$，任务板插入新行并推进 \texttt{last\_done}；若 \texttt{seq}$\,\le\ell_T$，任务板把它视为重试，比较 payload 的校验和：相同返回 OK，不同返回 \texttt{CONFLICT}。大于 $\ell_T+1$ 的序号返回 \texttt{SEQ\_GAP}，因为中间存在未提交的单元。允许跳跃会让接手者无法确定 \texttt{last\_done} 之后哪些结果已经存在，恢复时还要维护缺失位图；要求连续提交把 \texttt{last\_done} 保持成完整前缀，接手者从下一个位置继续即可。
+\texttt{checkpoint} 只接受两种序号。如果 \texttt{seq}$\,=\ell_T+1$，任务板插入新行并推进 \texttt{last\_done}。如果 \texttt{seq}$\,\le\ell_T$，任务板把它视为重试，比较 payload 的校验和。校验和相同返回 OK，不同返回 \texttt{CONFLICT}。大于 $\ell_T+1$ 的序号返回 \texttt{SEQ\_GAP}，因为中间存在未提交的单元。允许跳跃会让接手者无法确定 \texttt{last\_done} 之后哪些结果已经存在，恢复时还要维护缺失位图。要求连续提交把 \texttt{last\_done} 保持成完整前缀，接手者从下一个位置继续即可。
 
-\texttt{claim} 的返回值除了代次和租约，还包含已确认单元的结果；Worker 从 $\ell_T+1$ 开始，需要前序结果的单元用这些 payload 恢复上下文，独立单元可以忽略它们。中间件不解释 payload 的内容，只负责把它和进度一起持久化。
+\texttt{claim} 的返回值除了代次和租约，还包含已确认单元的结果。Worker 从 $\ell_T+1$ 开始，需要前序结果的单元用这些 payload 恢复上下文，独立单元可以忽略它们。中间件不解释 payload 的内容，只负责把它和进度一起持久化。
 
-检查点写在每个单元完成之后，因此故障窗口可以分成两类。若进程在检查点 $\ell_T+1$ 提交之前退出，这个单元的结果没有落盘，接手者从 $\ell_T+1$ 开始，重做当前单元。若进程在检查点提交之后、返回 OK 之前退出，结果已经落盘，客户端可能没有收到确认，但接手者从 $\ell_T+2$ 开始，不会重做这个单元。
+检查点写在每个单元完成之后，因此故障窗口可以分成两类。如果进程在第 $\ell_T+1$ 个单元的检查点提交之前退出，这个单元的结果没有落盘，接手者从 $\ell_T+1$ 开始，重做当前单元。如果进程在检查点提交之后、返回 OK 之前退出，结果已经落盘，客户端可能没有收到确认，但接手者从 $\ell_T+2$ 开始，不会重做这个单元。
 
-第二种情况是“提交后响应丢失”的窗口。客户端重发同一个 \texttt{(task\_id, seq, payload)} 时，重复分支比较校验和并返回 OK，因此这个窗口不会产生两个不同的结果。由于 Worker 一次只处理一个单元并在每个单元之后提交，任意一次故障最多只有一个单元既没有提交、又已经开始处理。这是“一次故障最多重做当前单元”的来源，\cref{sec:evaluation} 用重做文档数验证这个上界。
+第二种情况是“提交后响应丢失”的窗口。客户端重发同一个 \texttt{(task\_id, seq, payload)} 时，重复分支比较校验和并返回 OK，因此这个窗口不会产生两个不同的结果。由于 Worker 一次只处理一个单元并在每个单元之后提交，任意一次故障最多只有一个单元已经开始处理但还没有提交。这是“一次故障最多重做当前单元”的来源，第~\ref{sec:evaluation} 节用重做文档数验证这个上界。
 
-本文的检查点约定只保存单元完成后的结果，不保存完整的思维链；如果进程在单元中途退出，接手者重算当前单元，当前单元之前的上下文由已确认结果恢复。这个选择减少了检查点的体积和写入开销，代价是当前单元的推理工作会被丢弃；两者的取舍取决于单元长度和 CoT 的大小，本文不对此作定量结论。
+本文的检查点约定只保存单元完成后的结果，不保存完整的思维链。如果进程在单元中途退出，接手者重算当前单元，当前单元之前的上下文由已确认结果恢复。这个选择减少了检查点的体积和写入开销，代价是当前单元的推理工作会被丢弃。两者的取舍取决于单元长度和思维链的大小，本文不对此作定量结论。
 
 \subsection{完成与唯一最终结果}
 \label{sec:mechanism-complete}
-\texttt{complete} 先检查任务是否已经是 \texttt{DONE}。如果是，返回 \texttt{ALREADY\_DONE} 和已经保存的最终结果，不覆盖它。这个检查放在代次检查之前，原因是完成状态和最终结果一旦写入就不再改变：无论请求来自当前负责人、旧负责人，还是响应丢失后的重试，任务板都返回同一个已接纳的结果。任务仍然是 \texttt{RUNNING} 时，\texttt{complete} 才检查代次与租约，再检查 \texttt{last\_done}$\,=$\texttt{total}；三者都满足后，它在同一个事务里写入最终结果、把任务置为 \texttt{DONE}，并释放租约。
 
-这样，旧代次的完成请求在任务完成前到达时得到 \texttt{STALE}，在任务完成后到达时得到 \texttt{ALREADY\_DONE}；当前负责人的重复完成请求也得到已保存的结果。两条路径都不会产生第二个最终结果。最终结果的唯一性由状态转换和事务保证，不依赖调用方只发送一次请求。
+任务的所有单元提交之后，Worker 调用 \texttt{complete} 收尾。\texttt{complete} 先检查任务是否已经是 \texttt{DONE}。如果是，返回 \texttt{ALREADY\_DONE} 和已经保存的最终结果，不覆盖它。这个检查放在代次检查之前，原因是完成状态和最终结果一旦写入就不再改变。无论请求来自当前负责人、旧负责人，还是响应丢失后的重试，任务板都返回同一个已接纳的结果。任务仍然是 \texttt{RUNNING} 时，\texttt{complete} 才检查代次与租约，再检查 \texttt{last\_done}$\,=$\texttt{total}。只有这些条件都满足，它才在同一个事务里写入最终结果、把任务置为 \texttt{DONE}，并释放租约。
 
-\subsection{幂等重试与续租原则}
+这样，旧代次的完成请求在任务完成前到达时得到 \texttt{STALE}，在任务完成后到达时得到 \texttt{ALREADY\_DONE}。当前负责人的重复完成请求也得到已保存的结果。这些情况都不会产生第二个最终结果。最终结果的唯一性由状态转换和事务保证，不依赖调用方只发送一次请求。
+
+\subsection{幂等重试}
 \label{sec:mechanism-idempotent}
-客户端在连接断开、超时或帧错误时重试，任务板返回的 \texttt{BoardError} 不重试，因为它是一次已经作出的判定。重试安全的基础是每个会改变状态的操作都有幂等语义：\texttt{create\_job} 用 \texttt{(task\_id,total)} 判定重复；\texttt{claim} 在负责人相同且租约有效时返回同一代次；\texttt{renew} 只延长同一个代次的租约；\texttt{checkpoint} 用 \texttt{(task\_id,seq)} 去重；\texttt{complete} 在任务已完成时返回已保存结果。请求编号只用于把响应和请求配对，以及在响应编号不匹配时发现连接失步；它不承担去重职责。去重由操作本身的语义完成，因此它不依赖服务端内存中的请求缓存；服务端重启不会丢失去重信息，但请求本身仍可能因为租约过期而得到 \texttt{STALE}。
 
-这些幂等语义把“请求是否生效”的不确定性变成可重试的操作，但它们只保护任务板的状态，不保护外部副作用。Worker 可能在检查点之前退出，接手者重做当前单元，因此一个单元的计算可能发生多次；任务板的检查点和最终结果仍然只会有一份。若单元调用不可幂等的外部工具，应用必须自己处理重复调用。这个边界也是 \cref{sec:limitations} 讨论的内容。
+这一节说明客户端重试时，任务所有权、检查点和完成操作如何保持幂等。客户端在连接断开、超时或帧错误时重试，任务板返回的 \texttt{BoardError} 不重试，因为它是一次已经作出的判定。重试安全的基础是每个会改变状态的操作都有幂等语义。\texttt{create\_job} 用 \texttt{(task\_id,total)} 判定重复。\texttt{claim} 在负责人相同且租约有效时返回同一代次。\texttt{renew} 只延长同一个代次的租约。\texttt{checkpoint} 用 \texttt{(task\_id,seq)} 去重。\texttt{complete} 在任务已完成时返回已保存结果。请求编号只用于把响应和请求配对，以及在响应编号不匹配时发现连接失步。它不承担去重职责。去重由操作本身的语义完成，因此不依赖服务端内存中的请求缓存。服务端重启不会丢失去重信息，但请求本身仍可能因为租约过期而得到 \texttt{STALE}。
 
-续租必须独立于执行。如果 Worker 在每次长调用期间才去续租，或者让续租排在检查点请求后面，一次超过 TTL 的调用就可能让租约在计算期间过期；此时即使单元最终算完，任务板也不会接受它的检查点。把续租放在独立路径上，可以保证租约的维护不受当前单元处理时间的影响。续租一旦收到 \texttt{STALE}，Worker 就应停止提交，而不是继续计算后再发现写入被拒绝；具体的线程和连接安排在第~\ref{sec:implementation}节说明。
+这些幂等语义把“请求是否生效”的不确定性变成可重试的操作，但它们只保护任务板的状态，不保护外部副作用。Worker 可能在检查点之前退出，接手者重做当前单元，因此一个单元的计算可能发生多次。任务板的检查点和最终结果仍然只会有一份。若单元调用不可幂等的外部工具，应用必须自己处理重复调用。这个边界也是第~\ref{sec:limitations} 节讨论的内容。
 
 \section{系统实现}
 \label{sec:implementation}
 
 \subsection{模块划分}
-实现分为中间件包 \texttt{agentboard/} 和实验脚手架 \texttt{experiments/}。\cref{tab:modules} 给出模块划分；中间件的判定集中在 \texttt{board.py}，协议、传输和 Worker 分别位于 \texttt{protocol.py}、\texttt{server.py}、\texttt{client.py} 和 \texttt{worker.py}。Mock Agent、场景编排和指标计算在 \texttt{experiments/} 中，不属于中间件。
+\label{sec:implementation-modules}
 
-\begin{table}[t]
+实现分为中间件包 \texttt{agentboard/} 和实验脚手架 \texttt{experiments/}。\cref{tab:modules} 给出模块划分。中间件的判定集中在 \texttt{board.py}，协议、传输和 Worker 分别位于 \texttt{protocol.py}、\texttt{server.py}、\texttt{client.py} 和 \texttt{worker.py}。Mock Agent、场景编排和指标计算在 \texttt{experiments/} 中，不属于中间件。
+
+\begin{table}[H]
 \centering
 \caption{模块划分与自研边界}
 \label{tab:modules}
@@ -370,50 +417,59 @@ C_T=\{(1,p_1),\ldots,(\ell_T,p_{\ell_T})\},\qquad
 
 \subsection{协议与接口}
 \label{sec:implementation-protocol}
-Agent 与任务板之间使用长度前缀的 JSON 帧：4 字节大端整数给出 payload 长度，payload 是 UTF-8 编码的 JSON 对象。请求包含请求编号、操作名和参数对象，响应包含同一个编号、成功标志和结果对象，或者一个包含错误码、消息和细节的错误对象。帧长上限为 16 MiB，单条检查点 payload 上限为 1 MiB；上限在接收方分配内存之前检查，避免一个错误长度导致服务端申请过量内存。协议层不解释检查点 payload 的内容，只负责编码、解码和长度校验。
 
-接口如下，参数和返回值与 \cref{tab:operations} 的判定条件对应：
+协议负责在 Agent 和任务板之间传输请求与响应。它使用长度前缀的 JSON 帧。帧的前 4 个字节是大端整数，给出 payload 的长度，payload 是 UTF-8 编码的 JSON 对象。请求包含请求编号、操作名和参数对象。响应包含同一个编号和成功标志。成功时，响应包含结果对象。失败时，响应包含错误码、消息和细节。帧长上限为 16 MiB，单条检查点 payload 上限为 1 MiB。上限在接收方分配内存之前检查，避免一个错误长度导致服务端申请过量内存。协议层不解释检查点 payload 的内容，只负责编码、解码和长度校验。
 
-\begin{lstlisting}[language=Python,basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,frame=single,aboveskip=0.5em,belowskip=0.5em]
+下面的接口列表给出各操作的参数和返回值，它们与 \cref{tab:operations} 的判定条件对应。
+
+\begin{lstlisting}[language=Python,basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,keepspaces=true,frame=single,aboveskip=0.5em,belowskip=0.5em]
 create_job(task_id, total)
-claim(task_id, agent_id, ttl_ms) -> epoch, lease_until_ms, last_done, entries
+claim(task_id, agent_id, ttl_ms) ->
+    epoch, lease_until_ms, last_done, entries
 renew(task_id, epoch) -> lease_until_ms
 checkpoint(task_id, epoch, seq, payload) -> last_done
 complete(task_id, epoch, result) -> state, final_result
-read(task_id) -> state, epoch, owner, last_done, entries, final_result
+read(task_id) ->
+    state, epoch, owner, last_done, entries, final_result
 \end{lstlisting}
 
-\texttt{claim} 的返回值是接手者恢复所需的全部状态；\texttt{checkpoint} 的 \texttt{payload} 由应用定义；\texttt{complete} 的 \texttt{result} 是最终结果。语义错误包括 \texttt{STALE}、\texttt{LEASE\_HELD}、\texttt{SEQ\_GAP}、\texttt{CONFLICT}、\texttt{INCOMPLETE} 和 \texttt{ALREADY\_DONE}；\texttt{BAD\_REQUEST}、\texttt{NOT\_FOUND} 和 \texttt{INTERNAL} 分别表示请求参数错误、未知任务和服务端内部错误。客户端把 \texttt{BoardError} 和 \texttt{TransportError} 分开：前者是任务板已经判定的语义错误，后者是连接断开、超时或帧错误，只有后者进入重试。
+\texttt{claim} 的返回值是接手者恢复所需的全部状态。\texttt{checkpoint} 的 \texttt{payload} 由应用定义。\texttt{complete} 的 \texttt{result} 是最终结果。语义错误包括 \texttt{STALE}、\texttt{LEASE\_HELD}、\texttt{SEQ\_GAP}、\texttt{CONFLICT}、\texttt{INCOMPLETE} 和 \texttt{ALREADY\_DONE}。\texttt{BAD\_REQUEST}、\texttt{NOT\_FOUND} 和 \texttt{INTERNAL} 分别表示请求参数错误、未知任务和服务端内部错误。客户端把 \texttt{BoardError} 和 \texttt{TransportError} 分开。前者是任务板已经判定的语义错误，后者是连接断开、超时或帧错误。只有后者进入重试。
 
 \subsection{存储与条件更新}
 \label{sec:implementation-store}
-SQLite 中保存三张表。\texttt{tasks} 保存任务标识、总单元数、状态、代次、负责人、租约截止时间、租约 TTL、\texttt{last\_done} 和最终结果；\texttt{checkpoints} 以 \texttt{(task\_id,seq)} 为主键，保存规范化 JSON payload 和 SHA-256 校验和；\texttt{events} 保存创建、领取、检查点、完成和拒绝事件，供实验脚本计算指标。数据库启用 WAL 和 \texttt{synchronous=FULL}，已经提交的检查点在进程崩溃后仍然可读。任务板只使用一个连接，所有数据库访问都在任务板的进程内锁之内完成，因此单写者语义不依赖 SQLite 的连接并发。
 
-每个操作使用 \texttt{BEGIN IMMEDIATE} 开启写事务，把读取任务行、判定请求和写入新状态放在同一个事务里。检查点写入时，任务板先插入 \texttt{checkpoints} 行，再执行一次带旧值条件的 \texttt{UPDATE}；如果 \texttt{UPDATE} 的影响行数不是 1，说明状态在判定之后发生了变化，任务板返回 \texttt{INTERNAL} 并回滚整个事务。下面的代码是这次条件更新的核心部分，完整实现位于 \texttt{agentboard/board.py} 的 \texttt{checkpoint} 方法。
+协议只负责传输，任务板的状态保存在 SQLite 中。SQLite 保存三张表。\texttt{tasks} 保存任务标识、总单元数、状态、代次、负责人、租约截止时间、租约 TTL、\texttt{last\_done} 和最终结果。\texttt{checkpoints} 以 \texttt{(task\_id,seq)} 为主键，保存规范化 JSON payload 和 SHA-256 校验和。\texttt{events} 保存创建、领取、检查点、完成和拒绝事件，供实验脚本计算指标。数据库启用 WAL（预写日志）和 \texttt{synchronous=FULL}，已经提交的检查点在进程崩溃后仍然可读。任务板只使用一个连接，所有数据库访问都在任务板的进程内锁保护下完成，因此单写者语义不依赖 SQLite 的连接并发。
 
-\begin{lstlisting}[language=Python,basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,frame=single,aboveskip=0.5em,belowskip=0.5em,float=t]
+每个操作使用 \texttt{BEGIN IMMEDIATE} 开启写事务，把读取任务行、判定请求和写入新状态放在同一个事务里。检查点写入时，任务板先插入 \texttt{checkpoints} 行，再执行一次带旧值条件的 \texttt{UPDATE}。如果 \texttt{UPDATE} 的影响行数不是 1，说明状态在判定之后发生了变化。任务板返回 \texttt{INTERNAL} 并回滚整个事务。下面的代码是这次条件更新的核心部分，完整实现位于 \texttt{agentboard/board.py} 的 \texttt{checkpoint} 方法。
+
+\begin{lstlisting}[language=Python,basicstyle=\ttfamily\scriptsize,breaklines=true,columns=fullflexible,keepspaces=true,frame=single,aboveskip=0.5em,belowskip=0.5em]
 # inside one BEGIN IMMEDIATE transaction
 cur = conn.execute(
     "UPDATE tasks SET last_done=? "
-    "WHERE task_id=? AND epoch=? AND state='RUNNING' AND last_done=?",
+    "WHERE task_id=? AND epoch=? AND state='RUNNING' "
+    "AND last_done=?",
     (seq, task_id, epoch, prev_last_done))
 if cur.rowcount != 1:
     raise BoardError(ErrorCode.INTERNAL, "checkpoint CAS failed")
 \end{lstlisting}
 
-Python 判定决定请求的语义结果，例如代次不匹配返回 \texttt{STALE}、序号跳跃返回 \texttt{SEQ\_GAP}、payload 不同返回 \texttt{CONFLICT}；SQL 的 \texttt{WHERE} 子句则保证判定之后状态没有被改变。当前只有一把任务板锁，这两层检查在正常路径上不会产生不同结果；保留第二层是为了让状态转换本身可验证，而不是为了处理并发。
+Python 判定决定请求的语义结果。例如代次不匹配返回 \texttt{STALE}，序号跳跃返回 \texttt{SEQ\_GAP}，payload 不同返回 \texttt{CONFLICT}。SQL 的 \texttt{WHERE} 子句则保证判定之后状态没有被改变。当前只有一把任务板锁，这两层检查在正常路径上不会产生不同结果。保留第二层是为了让状态转换本身可验证，而不是为了处理并发。
 
-任务板在事务提交之后才向客户端发送 OK。若进程在提交后、发送前崩溃，客户端没有收到响应，但检查点已经可读；客户端重发同一个 \texttt{(task\_id,seq,payload)} 时，重复分支比较校验和并返回 OK。这个窗口由操作幂等性处理。
+任务板在事务提交之后才向客户端发送 OK。如果进程在提交后、发送前崩溃，客户端没有收到响应，但检查点已经可读。客户端重发同一个 \texttt{(task\_id,seq,payload)} 时，重复分支比较校验和并返回 OK。这个窗口由操作幂等性处理。
 
-需要审计的拒绝会写入 \texttt{events}，例如旧代次的检查点尝试留下 \texttt{REJECT\_STALE}；事务辅助函数在遇到普通 \texttt{BoardError} 时提交，以保留审计事件，在遇到 \texttt{INTERNAL} 或未预期异常时回滚。这个规则成立的前提是所有状态写入都排在判定之后，被拒绝的路径不会留下部分修改。
+需要记录的拒绝会写入 \texttt{events}，例如旧代次的检查点尝试留下 \texttt{REJECT\_STALE}。事务辅助函数在遇到普通 \texttt{BoardError} 时提交，以保留事件记录。在遇到 \texttt{INTERNAL} 或未预期异常时，它回滚事务。这个规则成立的前提是所有状态写入都排在判定之后，被拒绝的路径不会留下部分修改。
 
 \subsection{Worker 与恢复流程}
-Worker 领取任务后，把 \texttt{epoch}、\texttt{total}、\texttt{last\_done} 和 \texttt{entries} 保存在内存中。恢复模式从 \texttt{last\_done+1} 开始处理；从头重跑基线从 1 开始，并在每个检查点重复提交前序 payload。Worker 不在本地持久化检查点：进程退出后本地缓存不可用，接手者从任务板的 \texttt{claim} 结果读取；内存中只保留当前未确认的 payload，传输失败时重发，进程退出时当前单元由接手者重算。
+\label{sec:implementation-worker}
 
-Worker 为数据路径和续租路径分别建立一个客户端连接。续租线程按 \texttt{ttl/3} 的间隔调用 \texttt{renew}，遇到 \texttt{STALE} 时置位租约丢失事件；主线程在每个单元开始前和提交检查点前检查该事件，租约丢失后停止提交。全部单元提交后，Worker 调用 \texttt{finalize} 计算最终结果，再调用 \texttt{complete}；\texttt{ALREADY\_DONE} 视为成功结束，\texttt{STALE} 返回租约丢失，\texttt{INCOMPLETE} 作为错误上报。Worker 不自动重新领取已经丢失的任务，重新排队属于上层调度策略。
+任务板的状态保存在 SQLite 中，Worker 负责推进任务。Worker 领取任务后，把 \texttt{epoch}、\texttt{total}、\texttt{last\_done} 和 \texttt{entries} 保存在内存中。默认的恢复模式从 \texttt{last\_done+1} 开始处理。为了与恢复模式对比，Worker 还支持从头重跑。它从 1 开始，并在每个检查点重复提交前序 payload。Worker 不在本地持久化检查点。进程退出后本地缓存不可用，接手者从任务板的 \texttt{claim} 结果读取。内存中只保留当前未确认的 payload。传输失败时，Worker 重发当前 payload。进程退出时，当前单元由接手者重算。
+
+Worker 为数据路径和续租路径分别建立一个客户端连接。续租线程按 TTL/3 的间隔调用 \texttt{renew}，遇到 \texttt{STALE} 时设置租约丢失标志。主线程在每个单元开始前和提交检查点前检查该标志。租约丢失后，主线程停止提交。全部单元提交后，Worker 调用应用提供的 \texttt{finalize} 计算最终结果，再调用 \texttt{complete}。\texttt{ALREADY\_DONE} 视为成功结束，\texttt{STALE} 返回租约丢失，\texttt{INCOMPLETE} 作为错误上报。Worker 不自动重新领取已经丢失的任务，重新排队属于上层调度策略。
 
 \subsection{第三方组件与自研边界}
-TCP、线程、JSON 编码和 SHA-256 来自 Python 标准库；SQLite 作为嵌入式数据库提供单机事务、WAL 和崩溃后的已提交数据，不提供复制或共识。\texttt{store.py} 在这一层之上定义 schema、事务边界和条件更新，这部分是自研代码。租约与代次的判定、检查点连续性、条件更新、恢复位置的计算、Worker 的续租与停止逻辑、协议和重试语义都在 \texttt{agentboard/} 中实现。\texttt{experiments/} 只负责模拟工作负载、注入故障和测量，不参与中间件的状态判定。
+\label{sec:implementation-boundary}
+
+中间件只依赖 Python 标准库和 SQLite。TCP、线程、JSON 编码和 SHA-256 来自 Python 标准库。SQLite 作为嵌入式数据库提供单机事务、WAL 和崩溃后的已提交数据，不提供复制或共识。\texttt{store.py} 在这一层之上定义 schema、事务边界和条件更新，这部分是自研代码。租约与代次的判定、检查点连续性和条件更新在 \texttt{board.py} 中实现。恢复位置的计算、续租与停止逻辑在 \texttt{worker.py} 中实现。协议和重试语义在 \texttt{protocol.py} 和 \texttt{client.py} 中实现。\texttt{experiments/} 只负责模拟工作负载、注入故障和测量，不参与中间件的状态判定。
 
 \section{实验与评估}
 \label{sec:evaluation}
